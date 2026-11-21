@@ -193,7 +193,9 @@ public final class VehicleEngine {
                     BlockType t = world.type(x, y, z);
                     if (t.fluid() != null && t.fluid().equals("water")) {
                         water = true;
-                        waterTop = Math.max(waterTop, y + Engine.height(world, x, y, z));
+                        // Bedrock floats boats on flowing water higher than its Java level height (a boat under the thin
+                        // layer that spills over a step sat 0.03 over it): flowing water counts as a full block here
+                        waterTop = Math.max(waterTop, y + (flowing(world, x, y, z) ? 1f : Engine.height(world, x, y, z)));
                     }
                     if (t.name().startsWith("bubble_")) bubbles = true;
                 }
@@ -233,7 +235,32 @@ public final class VehicleEngine {
             float scale = maxBf / 0.6f;
             pushMax = Math.max(Math.abs(push[0]), Math.abs(push[1])) * scale * (push[2] != 0 ? Math.max(scale, 1 / 0.6f) : 1);
         }
-        return (float) Math.sqrt(lastDx * lastDx + lastDz * lastDz) * maxFriction + pushMax + BOAT_SLACK;
+        return (float) Math.sqrt(lastDx * lastDx + lastDz * lastDz) * maxFriction + pushMax + BOAT_SLACK
+                + (water && inFlowingWater(s, world) ? BOAT_FLOW_PUSH : 0);
+    }
+
+    // most a water current adds to a boat's speed in one tick (real client in a river: 0.05 per tick at 0.3 a tick)
+    static final float BOAT_FLOW_PUSH = Float.parseFloat(System.getProperty("bs.boatflow", "0.08"));
+
+    // water in or just under the boat that flows (any level but a still source)
+    public static boolean inFlowingWater(PlayerState s, BlockWorld world) {
+        Box b = s.box();
+        for (int x = Engine.floor(b.minX()); x <= Engine.floor(b.maxX()); x++)
+            for (int z = Engine.floor(b.minZ()); z <= Engine.floor(b.maxZ()); z++)
+                for (int y = Engine.floor(b.minY() - 1f); y <= Engine.floor(b.maxY() + 0.5f); y++) {
+                    BlockType t = world.type(x, y, z);
+                    if (!"water".equals(t.fluid())) continue;
+                    if (t.level() != 0) return true;
+                    float[] f = Engine.flow(world, x, y, z);
+                    if (f[0] != 0 || f[2] != 0) return true;
+                }
+        return false;
+    }
+
+    // a flowing (non-source) water block
+    static boolean flowing(BlockWorld world, int x, int y, int z) {
+        BlockType t = world.type(x, y, z);
+        return "water".equals(t.fluid()) && t.level() != 0;
     }
 
     public static boolean supported(BlockWorld world, Box b) {

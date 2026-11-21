@@ -854,7 +854,11 @@ public final class AcPlayer {
         }
         lastClientEye = eye;
         boolean near = (float) Math.sqrt(dx * dx + dy * dy + dz * dz) <= UNJUDGED_MAX;
-        boolean nearSolid = near && nearSolidEntity(startX, startY, startZ, eye);
+        // A closing shulker drops its top a full block while the Bedrock client still stands on the open top for a
+        // tick or two, which is just over UNJUDGED_MAX: still let the shulker bound decide that
+        boolean shulkerLift = !near && shulkerLiftTop(eye.getX(), eye.getY() - PlayerState.EYE_HEIGHT, eye.getZ()) > Float.NEGATIVE_INFINITY
+                && (float) Math.sqrt(dx * dx + dy * dy + dz * dz) <= 1f + 2f * ENTITY_SLACK;
+        boolean nearSolid = (near || shulkerLift) && nearSolidEntity(startX, startY, startZ, eye);
         boolean frozen = off && near && ticks - lastTeleportAck <= FROZEN_AFTER_TELEPORT && eye.getX() == startX && eye.getZ() == startZ
                 && Math.abs(eye.getY() - PlayerState.EYE_HEIGHT - startY) < 1e-4f && p.getDelta().getX() == 0 && p.getDelta().getZ() == 0
                 && p.getDelta().getY() <= 0;
@@ -884,7 +888,9 @@ public final class AcPlayer {
             if (entityCap != null && !unknownBlocks) {
                 float vh = hyp(s.vx, s.vz);
                 if (vh > entityCap[0]) { s.vx *= entityCap[0] / vh; s.vz *= entityCap[0] / vh; }
-                s.vy = Math.min(s.vy, entityCap[1]);
+                // caps a boost only: capping a fall by the engine's own (growing) fall speed dragged a player standing on a
+                // boat or shulker down 0.08 more every tick, 0.29 off by the first judged tick
+                if (s.vy > 0) s.vy = Math.min(s.vy, Math.max(entityCap[1], 0));
             }
             if (nearSolid) {
                 s.onGround = f.contains(PlayerAuthInputData.VERTICAL_COLLISION) && p.getDelta().getY() <= 0;
@@ -934,6 +940,10 @@ public final class AcPlayer {
     private void groundTruth(PlayerAuthInputPacket p, boolean judged) {
         Set<PlayerAuthInputData> f = p.getInputData();
         boolean claimed = f.contains(PlayerAuthInputData.VERTICAL_COLLISION);
+        // The engine has no shulker lid between closed and open: standing on one that is opening or closing is legit
+        boolean onLid = claimed && !s.verticalCollision && s.vy <= 0 && onEntityTop(p.getPosition().getX(), p.getPosition().getY() - PlayerState.EYE_HEIGHT, p.getPosition().getZ())
+                && shulkerLiftTop(p.getPosition().getX(), p.getPosition().getY() - PlayerState.EYE_HEIGHT, p.getPosition().getZ()) > Float.NEGATIVE_INFINITY;
+        if (onLid) { s.verticalCollision = true; s.onGround = true; s.vy = Math.max(s.vy, p.getDelta().getY()); }
         if (judged && claimed != s.verticalCollision) {
             if (claimed) {
                 groundSpoofs++;
@@ -1114,6 +1124,9 @@ public final class AcPlayer {
             vhMax = Math.max(vhMax, hyp(a.vx, a.vz)); vyMax = Math.max(vyMax, a.vy);
             ground |= a.verticalCollision && a.vy <= 0;
         }
+        // An opening shulker pushes whoever stands on it up, up to a block over its closed top
+        float lift = shulkerLiftTop(sx, sy, sz);
+        if (lift > yMax) { yMax = lift; ground = true; }
         float h = hyp(cx - sx, cz - sz);
         if (!(h <= hMax + ENTITY_SLACK && cy <= yMax + ENTITY_SLACK && cy >= yMin - ENTITY_SLACK)) {
             log("tick %d entity bound: moved %.4f of %.4f, feet %.4f in %.4f..%.4f", p.getTick(), h, hMax, cy, yMin, yMax);
@@ -1130,10 +1143,35 @@ public final class AcPlayer {
     }
 
     static final float SHULKER_TOP = 0.98f;
+    static final float BOAT_BOB = 0.3f;
+    static final float BOAT_LAG = 0.5f;
+
+    // Highest the feet may get from a shulker under them opening (its top goes from 1 to 2 blocks) or a Bedrock boat
+    // bobbing under them, or -inf
+    private float shulkerLiftTop(float x, float feet, float z) {
+        float best = Float.NEGATIVE_INFINITY;
+        for (float[] e : solidEntities.values()) {
+            for (int i = 0; i <= 4; i += 4) {
+                float ex = e[i], ey = e[i + 1], ez = e[i + 2];
+                if (e[3] == 0) {
+                    // A Bedrock boat floats on its own waves, up to ~0.2 over the Java boat's top (Geyser sends Java y + 0.375),
+                    // and the client draws a drifting boat behind the Java one (0.3 behind in a current), so its footprint is wider
+                    float top = ey - 0.375f + 0.5625f;
+                    if (Math.abs(x - ex) < 0.6875f + 0.3f + BOAT_LAG && Math.abs(z - ez) < 0.6875f + 0.3f + BOAT_LAG
+                            && feet >= top - BOAT_TOP_BAND && feet <= top + BOAT_BOB)
+                        best = Math.max(best, top + BOAT_BOB);
+                } else if (x + 0.3f > ex - 0.5f && x - 0.3f < ex + 0.5f && z + 0.3f > ez - 0.5f && z - 0.3f < ez + 0.5f
+                        && feet >= ey + SHULKER_TOP - ENTITY_SLACK && feet <= ey + 2f + ENTITY_SLACK)
+                    best = Math.max(best, ey + 2f);
+            }
+        }
+        return best;
+    }
     private float[] entityCap;
     static final float ENTITY_SLACK = 0.02f;
 
     private boolean onEntityTop(float x, float feet, float z) {
+        if (feet <= shulkerLiftTop(x, feet, z) + ENTITY_SLACK) return true;
         for (Box b : Engine.entities())
             if (Math.abs(feet - b.maxY()) <= ENTITY_SLACK && x + 0.3f > b.minX() && x - 0.3f < b.maxX() && z + 0.3f > b.minZ() && z - 0.3f < b.maxZ()) return true;
         if (entityAlts != null) for (Box b : entityBoxes(true))
@@ -1422,6 +1460,10 @@ public final class AcPlayer {
                 off = VehicleEngine.boatExcess(vs, boatDx, boatDy, boatDz, cx - vs.x, cy - vs.y, cz - vs.z, vs.boatKeys, world);
                 boatCarry = VehicleEngine.boatSpeedLimit(vs, boatDx, boatDz, vs.boatKeys, world);
                 float tol = Math.max(THRESHOLD, 3 * Math.ulp(Math.max(Math.abs(cx), Math.abs(cz))));
+                // The engine has no current push for boats: in flowing water only the bounds above apply
+                if (VehicleEngine.inFlowingWater(vs, world)) {
+                    if (PandaGeyserAC.verbose) log("tick %d boat in flowing water, bounds only", p.getTick());
+                } else {
                 boatPred = vs.copy();
                 VehicleEngine.tick(boatPred, null, world);
                 if (!boatMatches(boatPred, cx, cz, rot, tol)) {
@@ -1440,6 +1482,7 @@ public final class AcPlayer {
                 }
                 float hx = cx - boatPred.x, hz = cz - boatPred.z;
                 if (!(Math.abs(hx) <= tol && Math.abs(hz) <= tol)) off += (float) Math.sqrt(hx * hx + hz * hz);
+                }
             }
         }
         if (first && off > 0.5f) {
