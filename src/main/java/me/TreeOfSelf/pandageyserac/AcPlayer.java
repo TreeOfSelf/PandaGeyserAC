@@ -35,6 +35,7 @@ import org.cloudburstmc.protocol.bedrock.packet.SetEntityDataPacket;
 import org.cloudburstmc.protocol.bedrock.packet.SetEntityLinkPacket;
 import org.cloudburstmc.protocol.bedrock.data.entity.EntityLinkData;
 import org.cloudburstmc.protocol.bedrock.packet.MovementEffectPacket;
+import org.cloudburstmc.protocol.bedrock.data.entity.EntityDataTypes;
 import org.cloudburstmc.protocol.bedrock.packet.AddEntityPacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityAbsolutePacket;
 import org.cloudburstmc.protocol.bedrock.packet.MoveEntityDeltaPacket;
@@ -231,8 +232,9 @@ public final class AcPlayer {
             Runnable ack = vehicleAttributesAck(p.getRuntimeEntityId(), p.getAttributes());
             if (!SOLID_ENTITIES.containsKey(p.getIdentifier())) return ack;
             long id = p.getRuntimeEntityId(), unique = p.getUniqueEntityId();
+            float peek = initialPeek(p);
             float[] e = {p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ(), SOLID_ENTITIES.get(p.getIdentifier()),
-                    p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ()};
+                    p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ(), peek, peek};
             return () -> { if (ack != null) ack.run(); solidEntities.put(id, e); solidUnique.put(unique, id); };
         }
         if (packet instanceof UpdateAttributesPacket p && p.getRuntimeEntityId() != runtimeId) return vehicleAttributesAck(p.getRuntimeEntityId(), p.getAttributes());
@@ -248,8 +250,9 @@ public final class AcPlayer {
         }
         if (packet instanceof AddEntityPacket p && SOLID_ENTITIES.containsKey(p.getIdentifier())) {
             long id = p.getRuntimeEntityId(), unique = p.getUniqueEntityId();
+            float peek = initialPeek(p);
             float[] e = {p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ(), SOLID_ENTITIES.get(p.getIdentifier()),
-                    p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ()};
+                    p.getPosition().getX(), p.getPosition().getY(), p.getPosition().getZ(), peek, peek};
             return () -> { solidEntities.put(id, e); solidUnique.put(unique, id); };
         }
         if (packet instanceof MoveEntityAbsolutePacket p && solidEntities.containsKey(p.getRuntimeEntityId())) {
@@ -308,6 +311,13 @@ public final class AcPlayer {
                 if (duration > 0) rocketWait = -1;
                 log("glide boost acked duration %d", duration);
             };
+        }
+        if (packet instanceof SetEntityDataPacket p && solidEntities.containsKey(p.getRuntimeEntityId())
+                && p.getMetadata().get(EntityDataTypes.SHULKER_PEEK_AMOUNT) instanceof Number n) {
+            long id = p.getRuntimeEntityId();
+            float target = n.intValue() / 100f;
+            if (PandaGeyserAC.verbose) log("shulker %d peek sent %.2f", id, target);
+            return () -> { float[] e = solidEntities.get(id); if (e != null) e[8] = target; };
         }
         if (packet instanceof SetEntityDataPacket p && p.getRuntimeEntityId() == vsId && p.getMetadata().getFlags() != null) {
             boolean standing = Boolean.TRUE.equals(p.getMetadata().getFlags().get(EntityFlag.STANDING));
@@ -526,6 +536,7 @@ public final class AcPlayer {
         Set<PlayerAuthInputData> f = p.getInputData();
         Vector3f eye = p.getPosition();
         ticks++;
+        stepShulkerLids();
         long now = System.nanoTime();
         if (timerBalance == Long.MIN_VALUE) { timerBalance = now - CLOCK_DRIFT; firstInput = now; }
         long balanceBefore = timerBalance;
@@ -867,6 +878,8 @@ public final class AcPlayer {
         if (frozen || settling) {
             if (PandaGeyserAC.verbose) log("tick %d not judged (%s after a teleport)", p.getTick(), frozen ? "holding still" : "sinking straight down");
             follow(p);
+            // else the client's spot under a lid or boat top goes to Java again and Java teleports it back again, every tick
+            if (nearSolid) liftOntoJavaBoat(p);
             return;
         }
         if (glideStep < GLIDE_STEPS && glideFrom != null) {
@@ -1108,7 +1121,8 @@ public final class AcPlayer {
             float[] e = en.getValue();
             float x = alt ? e[4] : e[0], y = alt ? e[5] : e[1], z = alt ? e[6] : e[2];
             if (e[3] == 0) out.add(new Box(x - 0.8f, y - 0.375f, z - 0.8f, x + 0.8f, y - 0.375f + 0.6f, z + 0.8f));
-            else out.add(new Box(x - 0.5f, y, z - 0.5f, x + 0.5f, y + (alt ? 2f : SHULKER_TOP), z + 0.5f));
+            // the Bedrock lid sits 0.02 under Java's (SHULKER_TOP) and opens with the peek Geyser forwards
+            else out.add(new Box(x - 0.5f, y, z - 0.5f, x + 0.5f, y + (alt ? 2f : SHULKER_TOP + physicalPeek(e[7])), z + 0.5f));
         }
         return out;
     }
@@ -1127,6 +1141,12 @@ public final class AcPlayer {
         // An opening shulker pushes whoever stands on it up, up to a block over its closed top
         float lift = shulkerLiftTop(sx, sy, sz);
         if (lift > yMax) { yMax = lift; ground = true; }
+        // a jump from the lid (or a boat top): the engine never had the player on the ground there
+        if (lift > Float.NEGATIVE_INFINITY && sy >= lift - 1f - ENTITY_SLACK && p.getInputData().contains(PlayerAuthInputData.START_JUMPING)) {
+            float jump = 0.42f + (s.jumpBoostAmp >= 0 ? 0.1f * (s.jumpBoostAmp + 1) : 0);
+            yMax = Math.max(yMax, Math.max(sy, lift) + jump);
+            vyMax = Math.max(vyMax, jump - 0.08f);
+        }
         float h = hyp(cx - sx, cz - sz);
         if (!(h <= hMax + ENTITY_SLACK && cy <= yMax + ENTITY_SLACK && cy >= yMin - ENTITY_SLACK)) {
             log("tick %d entity bound: moved %.4f of %.4f, feet %.4f in %.4f..%.4f", p.getTick(), h, hMax, cy, yMin, yMax);
@@ -1208,8 +1228,9 @@ public final class AcPlayer {
             if (en.getKey() == vsId && vs != null && session.getPlayerEntity().getVehicle() != null) continue;
             boolean boat = e[3] == 0;
             // Geyser sends a boat at the Java position + 0.375
-            float half = boat ? 0.6875f : 0.5f, bottom = boat ? e[1] - 0.375f : e[1], t = bottom + (boat ? 0.5625f : 1f);
-            if (Math.abs(x - e[0]) < half + 0.3f && Math.abs(z - e[2]) < half + 0.3f && feet < t && feet >= t - BOAT_TOP_BAND) { top = Math.max(top, t); continue; }
+            float half = boat ? 0.6875f : 0.5f, bottom = boat ? e[1] - 0.375f : e[1], t = bottom + (boat ? 0.5625f : 1f + javaLid(e));
+            // a closing lid drops the Bedrock client faster than Java's lid comes down: a wider band under a shulker top
+            if (Math.abs(x - e[0]) < half + 0.3f && Math.abs(z - e[2]) < half + 0.3f && feet < t && feet >= t - (boat ? BOAT_TOP_BAND : SHULKER_TOP_BAND)) { top = Math.max(top, t); continue; }
             if (boat || feet >= t || feet + PlayerState.HEIGHT <= bottom) continue;
             float ox = half + 0.3f - Math.abs(x - e[0]), oz = half + 0.3f - Math.abs(z - e[2]);
             if (ox > 0 && oz > 0 && Math.min(ox, oz) <= SIDE_NUDGE) {
@@ -1224,8 +1245,34 @@ public final class AcPlayer {
         p.setPosition(Vector3f.from(x, y, z));
     }
 
+    // Java moves a shulker's peek 0.05 a tick toward the target Geyser forwards (SHULKER_PEEK_AMOUNT = Java's raw 0..100), and
+    // its box top is 1 + 0.5 - sin((0.5 + peek) pi) / 2 over its feet. The lid stepped here per input runs a little behind
+    // Java's, so the higher of this and the last step's height is taken (a hair over Java's lid only means a tiny drop there).
+    private void stepShulkerLids() {
+        for (float[] e : solidEntities.values()) {
+            if (e[3] == 0 || e[7] == e[8]) continue;
+            e[7] = e[7] < e[8] ? Math.min(e[7] + 0.05f, e[8]) : Math.max(e[7] - 0.05f, e[8]);
+        }
+    }
+
+    private static float physicalPeek(float peek) {
+        return 0.5f - (float) Math.sin((0.5f + peek) * Math.PI) * 0.5f;
+    }
+
+    static float javaLid(float[] e) {
+        float now = physicalPeek(e[7]);
+        float before = physicalPeek(e[7] < e[8] ? Math.max(e[7] - 0.05f, 0) : Math.min(e[7] + 0.05f, 1));
+        return Math.max(now, before) + 1e-3f;
+    }
+
+    private static float initialPeek(AddEntityPacket p) {
+        Object v = p.getMetadata() == null ? null : p.getMetadata().get(EntityDataTypes.SHULKER_PEEK_AMOUNT);
+        return v instanceof Number n ? n.intValue() / 100f : 0f;
+    }
+
     static final float SIDE_NUDGE = 0.01f;
     static final float BOAT_TOP_BAND = 0.15f;
+    static final float SHULKER_TOP_BAND = 0.5f;
 
     private int vehicleKind(Set<PlayerAuthInputData> f) {
         Entity v = session.getPlayerEntity().getVehicle();
@@ -1461,8 +1508,12 @@ public final class AcPlayer {
                 boatCarry = VehicleEngine.boatSpeedLimit(vs, boatDx, boatDz, vs.boatKeys, world);
                 float tol = Math.max(THRESHOLD, 3 * Math.ulp(Math.max(Math.abs(cx), Math.abs(cz))));
                 // The engine has no current push for boats: in flowing water only the bounds above apply
-                if (VehicleEngine.inFlowingWater(vs, world)) {
-                    if (PandaGeyserAC.verbose) log("tick %d boat in flowing water, bounds only", p.getTick());
+                // The engine has no current push and Bedrock boats keep their speed in the air: next to flowing water (a step
+                // edge, pinned against a step by the current) or airborne, only the bounds above apply
+                PlayerState atClient = vs.copy(); atClient.x = cx; atClient.y = cy; atClient.z = cz;
+                boolean airborne = VehicleEngine.boatAirborne(vs, world);
+                if (VehicleEngine.inFlowingWater(vs, world, 1f) || VehicleEngine.inFlowingWater(atClient, world, 1f) || airborne) {
+                    if (PandaGeyserAC.verbose) log("tick %d boat %s, bounds only", p.getTick(), airborne ? "in the air" : "near flowing water");
                 } else {
                 boatPred = vs.copy();
                 VehicleEngine.tick(boatPred, null, world);

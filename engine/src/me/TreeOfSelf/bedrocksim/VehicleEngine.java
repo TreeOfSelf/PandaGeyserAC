@@ -139,6 +139,17 @@ public final class VehicleEngine {
         else s.vy = (s.vy - 0.04f) * 0.98f;
     }
 
+    // a boat neither on the ground nor at any water (in the box or the block under it)
+    public static boolean boatAirborne(PlayerState s, BlockWorld world) {
+        if (s.onGround) return false;
+        Box b = s.box();
+        for (int x = Engine.floor(b.minX()); x <= Engine.floor(b.maxX()); x++)
+            for (int z = Engine.floor(b.minZ()); z <= Engine.floor(b.maxZ()); z++)
+                for (int y = Engine.floor(b.minY() - 1f); y <= Engine.floor(b.maxY()); y++)
+                    if ("water".equals(world.type(x, y, z).fluid())) return false;
+        return true;
+    }
+
     static float waterTop(BlockWorld world, PlayerState s) {
         int x = Engine.floor(s.x), z = Engine.floor(s.z), y = Engine.floor(s.y + 0.1f);
         if (!Engine.isWater(world, x, y, z)) return Float.NaN;
@@ -229,6 +240,8 @@ public final class VehicleEngine {
             maxBf = Math.max(maxBf, 0.9f);
             maxFriction = Math.max(maxFriction, 0.81f);
         }
+        // a Bedrock boat in the air keeps its horizontal speed (real client off a water step: 0.048344 a tick for 5 ticks)
+        if (!water && !supported(world, b.offset(0, -0.05f, 0))) maxFriction = 1;
         float[] push = boatInput(keys);
         float pushMax = 0;
         if (push != null) {
@@ -244,7 +257,12 @@ public final class VehicleEngine {
 
     // water in or just under the boat that flows (any level but a still source)
     public static boolean inFlowingWater(PlayerState s, BlockWorld world) {
-        Box b = s.box();
+        return inFlowingWater(s, world, 0);
+    }
+
+    // flowing water within margin blocks of the boat (sideways)
+    public static boolean inFlowingWater(PlayerState s, BlockWorld world, float margin) {
+        Box o = s.box(), b = new Box(o.minX() - margin, o.minY(), o.minZ() - margin, o.maxX() + margin, o.maxY(), o.maxZ() + margin);
         for (int x = Engine.floor(b.minX()); x <= Engine.floor(b.maxX()); x++)
             for (int z = Engine.floor(b.minZ()); z <= Engine.floor(b.maxZ()); z++)
                 for (int y = Engine.floor(b.minY() - 1f); y <= Engine.floor(b.maxY() + 0.5f); y++) {

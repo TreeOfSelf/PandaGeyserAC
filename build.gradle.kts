@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "me.TreeOfSelf"
-version = "0.1.1"
+version = "0.1.2"
 
 java {
     toolchain { languageVersion = JavaLanguageVersion.of(21) }
