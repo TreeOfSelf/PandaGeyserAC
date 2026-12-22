@@ -16,11 +16,11 @@ repositories {
 }
 
 dependencies {
-    compileOnly("org.geysermc.geyser:api:2.12.0-SNAPSHOT")
-    compileOnly("org.geysermc.geyser:core:2.12.0-SNAPSHOT") { isTransitive = false }
+    compileOnly("org.geysermc.geyser:api:preview-feature-26.4-SNAPSHOT")
+    compileOnly("org.geysermc.geyser:core:preview-feature-26.4-SNAPSHOT") { isTransitive = false }
     compileOnly("org.cloudburstmc.protocol:bedrock-connection:3.0.0.Beta12-SNAPSHOT")
-    compileOnly("net.kyori:adventure-key:4.17.0")
-    compileOnly("net.kyori:adventure-api:4.17.0")
+    compileOnly("net.kyori:adventure-key:5.2.0")
+    compileOnly("net.kyori:adventure-api:5.2.0")
     // the full fastutil ships with Minecraft
     compileOnly("it.unimi.dsi:fastutil:8.5.15")
     compileOnly("org.geysermc.mcprotocollib:protocol:1.21.11-20260217.182735-13") { isTransitive = false }
